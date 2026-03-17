@@ -121,9 +121,6 @@ class Mux(Node):
         sel, t, f = self.dependencies
         return f"({sel.ref()} ? {t.ref()} : {f.ref()})"
 
-def mux(sel, on_true, on_false):
-    return Mux(sel, on_true, on_false)
-
 # Mixin - Declarable: Structs that are actually synthesized into Verilog
 class Declarable:
     pass
@@ -191,6 +188,8 @@ class Wire(Node, Declarable):
             return f"wire [{self.width - 1}:0] {self.name}"
 
     def assign(self):
+        if(len(self.dependencies) == 0): 
+            raise ValueError(f"{self.name} does not have a driver")
         driver = self.dependencies[0].ref()
         return f"assign {self.name} = {driver};"
 
@@ -241,3 +240,26 @@ class Vector(Node, Declarable):
         if not self.dependencies:
             return ""
         return f"assign {self.name} = {self.dependencies[0].ref()};"
+
+class Cat(Node):
+    def __init__(self, *nodes):
+        super().__init__()
+        self.dependencies = list(nodes)
+        self.width = sum(n.width for n in nodes)
+
+    def ref(self):
+        parts = ", ".join(n.ref() for n in self.dependencies)
+        return "{" + parts + "}"
+    
+class Slice(Node):
+    def __init__(self, source, high, low):
+        super().__init__()
+        self.dependencies = [source]
+        self.high  = high
+        self.low   = low
+        self.width = high - low + 1
+
+    def ref(self):
+        if self.high == self.low:
+            return f"{self.dependencies[0].ref()}[{self.high}]"
+        return f"{self.dependencies[0].ref()}[{self.high}:{self.low}]"
