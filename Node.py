@@ -255,6 +255,8 @@ class Slice(Node):
     def __init__(self, source, high, low):
         super().__init__()
         self.dependencies = [source]
+        if high >= source.width or lo >= source.width or high < 0 or lo < 0 or high < low:
+            raise ValueError("Incorrect indexing in {self.ref()}")
         self.high  = high
         self.low   = low
         self.width = high - low + 1
