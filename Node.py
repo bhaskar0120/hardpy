@@ -1,15 +1,37 @@
 # The main Node structure
 
 class Node:
-    _plugins = dict()
     def __init__(self):
         self.dependencies = []
         self.width = None
+        self.module = None
 
     #Operator overloading
-    def __add__(self, other):
-        return Binary_op(self, other, '+')
+    def __add__(self, other)        :   return Binary_op(self, other, '+')
+    def __sub__(self, other)        :   return Binary_op(self, other, '-')
+    def __mul__(self, other)        :   return Binary_op(self, other, '*')
+    def __truediv__(self, other)    :   return Binary_op(self, other, '/')
+    def __mod__(self, other)        :   return Binary_op(self, other, '%')
+    def __and__(self, other)        :   return Binary_op(self, other, '&')
+    def __or__(self, other)         :   return Binary_op(self, other, '|')
+    def __xor__(self, other)        :   return Binary_op(self, other, '^')
+    def __lshift__(self, other)     :   return Binary_op(self, other, '<<')
+    def __rshift__(self, other)     :   return Binary_op(self, other, '>>')
+    def __invert__(self)            :   return Unary_op(self, '~')
+    def __eq__(self, other)         :   return Binary_op(self, other, '==')
+    def __ne__(self, other)         :   return Binary_op(self, other, '!=')
+    def __lt__(self, other)         :   return Binary_op(self, other, '<')
+    def __le__(self, other)         :   return Binary_op(self, other, '<=')
+    def __gt__(self, other)         :   return Binary_op(self, other, '>')
+    def __ge__(self, other)         :   return Binary_op(self, other, '>=')
+
+    def reduce_and(self, other)     :   return Unary_op(self, '&')
+    def reduce_not(self, other)     :   return Unary_op(self, '!')
+    def reduce_or(self, other)      :   return Unary_op(self, '|')
+    def reduce_xor(self, other)     :   return Unary_op(self, '^')
     
+    __hash__ = object.__hash__
+
     def ref(self):
         raise NotImplementedError(f"Must not inherit Node class, Use Singal or *_Op class")
 
@@ -19,11 +41,55 @@ class Node:
     def assign(self):
         raise NotImplementedError("Assign function called on non signal class {self}")
 
+    def wire(self, name):
+        t = Wire(name, self.width)
+        t.dependencies = [self]
+        return t;
+
+    def stage(self, name):
+        t = Reg(name, self.width)
+        t.dependencies = [self]
+        return t;
+
+    def _set_module(self, module):
+        self.module = module 
+        for node in self.dependencies:
+            node._set_module(module)
+
+class Const(Node):
+    def __init__(self, value, width):
+        super().__init__()
+        self.value = value
+        self.width = width
+
+    def ref(self):
+        return f"{self.width}'d{self.value}"
+
 class Binary_op(Node):
+    _width_rules = {
+        '+' : lambda a, b: max(a, b) + 1,
+        '-' : lambda a, b: max(a, b),
+        '*' : lambda a, b: a + b,
+        '/' : lambda a, b: a,
+        '%' : lambda a, b: b,
+        '&' : lambda a, b: max(a, b),
+        '|' : lambda a, b: max(a, b),
+        '^' : lambda a, b: max(a, b),
+        '<<': lambda a, b: a,
+        '>>': lambda a, b: a,
+        '==': lambda a, b: 1,
+        '!=': lambda a, b: 1,
+        '<' : lambda a, b: 1,
+        '<=': lambda a, b: 1,
+        '>' : lambda a, b: 1,
+        '>=': lambda a, b: 1,
+    }
+
     def __init__(self, a, b, op):
         super().__init__()
         self.dependencies = [a,b]
         self.op = op
+        self.width = self._width_rules[op](a.width,b.width)
 
     def ref(self):
         [a,b] = self.dependencies
@@ -33,81 +99,145 @@ class Unary_op(Node):
     def __init__(self, a, op):
         super().__init__()
         self.dependencies = [a]
+        self.width = a.width
         self.op = op
 
     def ref(self):
         [a] = self.dependencies
         return f"{self.op}{a.ref()}" 
 
-class Signal(Node):
-    def __init__(self, name):
+class Mux(Node):
+    def __init__(self, sel, on_true, on_false):
+        super().__init__()
+        if on_true.width != on_false.width:
+            raise ValueError(
+                f"mux branches must have equal widths, "
+                f"got {on_true.width} and {on_false.width}"
+            )
+        self.dependencies = [sel, on_true, on_false]
+        self.width = on_true.width
+
+    def ref(self):
+        sel, t, f = self.dependencies
+        return f"({sel.ref()} ? {t.ref()} : {f.ref()})"
+
+def mux(sel, on_true, on_false):
+    return Mux(sel, on_true, on_false)
+
+# Mixin - Declarable: Structs that are actually synthesized into Verilog
+class Declarable:
+    pass
+
+class Reg(Node, Declarable):
+    def __init__(self, name, width=1, clk=None, rst=None, init=0):
         super().__init__()
         self.name = name
+        self.width = width
+        self._clk = clk
+        self._rst = rst
+        self.init = init
+
+    def _resolve_clk(self):
+        if self._clk:
+            return self._clk
+        if self.module and self.module.clk:
+            return self.module.clk
+        raise RuntimeError(
+            f"Reg '{self.name}' has no clock — "
+            f"pass clk= to stage() or set it on the Module"
+            )
+
+    def _resolve_rst(self):
+        if self._rst:
+            return self._rst
+        if self.module and self.module.rst:
+            return self.module.rst
+        raise RuntimeError(
+            f"Reg '{self.name}' has no reset — "
+            f"pass rst= to stage() or set it on the Module"
+            )
 
     def ref(self):
-        return self.name;
-
-    def assign(self):
-        raise NotImplementedError(f"The assign function of {type(self)} class is not implemented")
+        return self.name
 
     def decl(self):
-        raise NotImplementedError(f"The decl function of {type(self)} class is not implemented")
-    
-
-class Module:
-    def __init__(self, name, inputs=[], outputs=[], inouts=[], clk=None, rst=None):
-        self.clk = clk
-        self.rst = rst
-        self.ctx = {
-                "module_name"   : name,
-                "inputs"        : [],               # decl String
-                "outputs"       : [],               # decl String
-                "inouts"        : [],               # decl String
-                "decls"         : [],               # Node
-                "assigns"       : [],               # Node
-                "built"         : set(),            # Node
-                "input_set"     : set(inputs),      # Node
-                "output_set"    : set(outputs),     # Node
-                "inout_set"     : set(inouts),      # Node
-                }
-
-    def _priority_ordering(self, node):
-        if (node in self.ctx["built"]):
-            return
-
-        if (node in self.ctx["input_set"]):            # Only port declaration for inputs
-            self.ctx["inputs"].append(node.decl());
-        elif (node in self.ctx["inout_set"]):          # Port declaration + assignment for inouts
-            self.ctx["inouts"].append(node.decl());  
-            self.ctx["assigns"].append(node.assign());
-        elif (node in self.ctx["output_set"]):         # Port declaration + assignment for outputs
-            self.ctx["outputs"].append(node.decl());    
-            self.ctx["assigns"].append(node.assign());
+        if self.width == 1:
+            return f"reg {self.name}"
         else:
-            for dependency in node.dependencies:
-                self._priority_ordering(dependency)
-            if isinstance(node, Signal):
-                self.ctx["decls"].append(node.decl());
-                self.ctx["assigns"].append(node.assign());
-            else:
-                # Name-less signals are always inlined
-                pass
+            return f"reg [{self.width - 1}:0] {self.name}"
+
+    def assign(self):
+        clk  = self._resolve_clk().ref()
+        rst  = self._resolve_rst().ref()
+        dep  = self.dependencies[0].ref()
+        return (
+            f"always @(posedge {clk} or posedge {rst}) begin\n"
+            f"    if ({rst}) {self.name} <= {self.init};\n"
+            f"    else {self.name} <= {dep};\n"
+            f"end"
+            )
 
 
+class Wire(Node, Declarable):
+    def __init__(self, name, width=1):
+        super().__init__()
+        self.name = name
+        self.width = width
 
-    def build(self):
-        #TODO: Check for loops
-        for node in self.ctx["output_set"]:
-            self._priority_ordering(node)
-        for node in self.ctx["inout_set"]:
-            self._priority_ordering(node)
+    def decl(self):
+        if self.width == 1:
+            return f"wire {self.name}"
+        else:
+            return f"wire [{self.width - 1}:0] {self.name}"
 
-        for key,val in self.ctx:
-            print(key,":", val)
+    def assign(self):
+        driver = self.dependencies[0].ref()
+        return f"assign {self.name} = {driver};"
 
     def ref(self):
-        if self.name:
-            return self.name
-        return self.op.join(["(", *self.dependencies, ")"])
+        return self.name
+
+class VectorIndex(Node):
+    def __init__(self, vector, index):
+        super().__init__()
+        self.vector = vector
+        self.index  = index
+        self.width  = vector.element_width
+        self.dependencies = [vector] if isinstance(index, Node) else []
+
+    def ref(self):
+        idx = self.index.ref() if isinstance(self.index, Node) else self.index
+        return f"{self.vector.name}[{idx}]"
 
 
+class Vector(Node, Declarable):
+    def __init__(self, name, element_width, size, kind="reg"):
+        super().__init__()
+        self.name          = name
+        self.element_width = element_width
+        self.size          = size
+        self.kind          = kind
+
+    def __getitem__(self, index):
+        if not isinstance(index, (int, Node)):
+            raise TypeError(
+                f"Vector index must be int or Node, got {type(index).__name__}"
+            )
+        if isinstance(index, int) and not (0 <= index < self.size):
+            raise IndexError(
+                f"Vector '{self.name}': index {index} out of range (size={self.size})"
+            )
+        return VectorIndex(self, index)
+
+    def ref(self):
+        return self.name
+
+    def decl(self):
+        if self.element_width == 1:
+            return f"{self.kind} {self.name} [{self.size - 1}:0];"
+        return f"{self.kind} [{self.element_width - 1}:0] {self.name} [{self.size - 1}:0];"
+
+    def assign(self):
+        if not self.dependencies:
+            return ""
+        return f"assign {self.name} = {self.dependencies[0].ref()};"
