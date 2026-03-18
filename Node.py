@@ -46,15 +46,77 @@ class Node:
         t.dependencies = [self]
         return t;
 
-    def stage(self, name):
-        t = Reg(name, self.width)
+    def stage(self, name, clk=None, rst=None, init=0):
+        if not clk:
+            if isinstance(self, Reg):
+                clk = self._clk
+        if not rst:
+            if isinstance(self, Reg):
+                rst = self._rst
+        t = Reg(name, self.width, clk, rst, init)
         t.dependencies = [self]
         return t;
+
+    def msb(self):
+        return self[self.width - 1]
+
+    def lsb(self):
+        return self[0]
+
+    def repeat(self, n):
+        from Helpers import cat
+        return cat(*[self] * n)
+
+    def zero_ext(self, new_width):
+        if new_width <= self.width:
+            raise ValueError(f"zero_ext: new_width ({new_width}) must be > current ({self.width})")
+        padding = Const(0, new_width - self.width)
+        from Helpers import cat
+        return cat(padding, self)
+
+    def sign_ext(self, new_width):
+        if new_width <= self.width:
+            raise ValueError(f"sign_ext: new_width ({new_width}) must be > current ({self.width})")
+        n = new_width - self.width
+        sign_bits = self.msb().repeat(n)
+        from Helpers import cat
+        return cat(sign_bits, self)
+
+    def resize(self, new_width):
+        if new_width >= self.width:
+            return self.zero_ext(new_width)
+        return Slice(self,new_width - 1, 0) # truncate
+
+    def when(self, cond):
+        """cond ? self : 0  — gate a signal"""
+        from Helpers import mux
+        return mux(cond, self, Const(0, self.width))
+
+    def hold(self, en):
+        """en ? self : prev  — hold last value when en low"""
+        from Helpers import mux
+        # prev is resolved at stage time — placeholder wire
+        prev = Wire(f"_hold_prev_{id(self)}", self.width)
+        return mux(en, self, prev)
+
+    def delay(self, n, clk=None, rst=None):
+        """Chain n registers — pipeline delay"""
+        if not clk:
+            if isinstance(self, Reg):
+                clk = self._clk
+        if not rst:
+            if isinstance(self, Reg):
+                rst = self._rst
+        node = self
+        for i in range(n):
+            node = node.stage(f"_delay_{id(self)}_{i}", clk=clk, rst=rst)
+        return node
 
     def _set_module(self, module):
         self.module = module 
         for node in self.dependencies:
             node._set_module(module)
+
 
 class Const(Node):
     def __init__(self, value, width):
@@ -255,7 +317,7 @@ class Slice(Node):
     def __init__(self, source, high, low):
         super().__init__()
         self.dependencies = [source]
-        if high >= source.width or lo >= source.width or high < 0 or lo < 0 or high < low:
+        if high >= source.width or low >= source.width or high < 0 or low < 0 or high < low:
             raise ValueError("Incorrect indexing in {self.ref()}")
         self.high  = high
         self.low   = low

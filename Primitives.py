@@ -45,7 +45,7 @@ def pack(*nodes):
 
 def unpack(meta, node):
     """Reverse of pack — slices node back into original parts, in original order."""
-    return [node[hi:lo].wire(name) if name else node[hi:lo]
+    return [Slice(node,hi,lo).wire(name) if name else Slice(node,hi,lo)
             for name, hi, lo in meta]
 
 
